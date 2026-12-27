@@ -950,7 +950,7 @@ class UpdateHot(unittest.TestCase):
 class DoctorVaultSync(unittest.TestCase):
     """With phone sync on, doctor says so when gh can't confirm the repo is private."""
 
-    def run_doctor(self, gh_exit):
+    def run_doctor(self, gh_exit, last_line="Vault push skipped: could not verify a private destination."):
         home = tempfile.mkdtemp()
         vault = os.path.join(home, "vault")
         os.makedirs(os.path.join(vault, ".claude"))
@@ -961,7 +961,7 @@ class DoctorVaultSync(unittest.TestCase):
                        "command": f"(nohup bash {ROOT}/phone-vault/sync.sh >/dev/null 2>&1 &)"}]}]}}, f)
         os.makedirs(os.path.join(home, ".vault-sync"))
         with open(os.path.join(home, ".vault-sync", "sync.log"), "w") as f:
-            f.write("2026-12-09 15:00:00 Vault push skipped: could not verify a private destination.\n")
+            f.write(f"2026-12-09 15:00:00 {last_line}\n")
         fake = os.path.join(home, "bin")
         os.makedirs(fake)
         if os.name == "nt":   # Windows finds commands by extension, so a fake needs one
@@ -988,6 +988,26 @@ class DoctorVaultSync(unittest.TestCase):
         checks = self.run_doctor(gh_exit=0)
         last = [c for n, c in checks.items() if n.startswith("last sync:")]
         self.assertEqual([c["ok"] for c in last], [False])
+
+    def test_last_sync_distinguishes_blocked_offline_and_pushed(self):
+        cases = (
+            ("skip: git busy", False),
+            ("vault missing", False),
+            ("pull failed (offline?), nothing pushed", None),
+            ("push failed (offline?)", None),
+            ("CONFLICT: pull failed, nothing pushed", False),
+            ("pushed", True),
+            ("skip: not on master", True),
+        )
+        for line, expected in cases:
+            with self.subTest(line=line):
+                checks = self.run_doctor(gh_exit=0, last_line=line)
+                last = [c for n, c in checks.items() if n.startswith("last sync:")]
+                self.assertEqual(len(last), 1)
+                self.assertIs(last[0]["ok"], expected)
+                if expected is None:
+                    self.assertIn("next reply", last[0]["note"])
+                    self.assertIn("sync.log", last[0]["note"])
 
     def test_closes_the_sync_log(self):
         self.run_doctor(gh_exit=0)
